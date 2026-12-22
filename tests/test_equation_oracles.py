@@ -89,6 +89,10 @@ ORACLES: dict[str, tuple[dict, float]] = {
     "engineering_strain": ({"dL": 12.0, "L0": 80.0}, 15.0),
     "youngs_modulus": ({"sigma1": 0.2, "eps1": 1.0, "sigma2": 1.2, "eps2": 5.0}, 1.0 / 0.04),
     "specific_strength": ({"sigma": 11.6, "rho": 0.1508}, 11.6 / 0.1508),
+    # SI: 12.4 N over 620 dtex = 620e-7 kg/m -> 2.0e5 N·m/kg; 1 cN/dtex = 0.01 N / 1e-7 kg/m = 1e5 N·m/kg
+    "tenacity_from_load": ({"F": 12.4, "Tt": 620.0}, (12.4 / (620.0 * 1e-7)) / 1e5),
+    # SI: 2.0 cN/dtex = 2.0e5 N·m/kg, times 226 kg/m^3 = 4.52e7 Pa = 45.2 MPa
+    "stress_from_tenacity": ({"tenacity": 2.0, "rho": 0.226}, 2.0 * 1e5 * 226.0 / 1e6),
     "second_moment_circle": ({"D": 90.0}, math.pi * (90 * UM) ** 4 / 64.0),
     "bending_rigidity": ({"E": 3.51, "D": 90.0}, 3.51e6 * math.pi * (90 * UM) ** 4 / 64.0),
     "euler_buckling": ({"E": 3.51, "D": 90.0, "L": 10.0, "K": 0.5},

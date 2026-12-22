@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased: validation against published aramid aerogel fibre data
+
+The analysers were run on the raw source data of three *Nature Communications* papers. See `docs/PUBLISHED_DATA_VALIDATION.md` for every comparison, and for which side was wrong when the two disagreed.
+
+**Fixed**
+- **TGA:** the onset is now the ISO 11358-1 extrapolated onset of the largest step: the tangent at the maximum rate meeting the baseline before the step. DTG and peaks are computed on temperature-binned data. A record that starts with an isothermal hold used to give an onset of 28 °C; it now gives 496 °C.
+- **Cyclic tension:** for a specimen that goes slack (stress below zero on unloading), the permanent set is now the interpolated σ = 0 crossing. It used to be the crosshead limit, the same value on every cycle. Each cycle records which method was used.
+- **Automatic modulus window:** the window must now end before the stress first reaches 25 % of its maximum. A late straight stretch was chosen before: 73 instead of 81.9 MPa on a gradient fibre.
+
+**New**
+- A fixed modulus window option for stress–strain, validated, for example "0.05, 0.25".
+- Time sweeps in the crossover measurement, which read the gel time.
+- cN/dtex and gf/den units; equations `tenacity_from_load` and `stress_from_tenacity` (61 equations, each with an oracle test).
+- Measurement **Viscosity curve (Cross / Carreau–Yasuda)**: η0, η∞, λ and shear-thinning index, with the model chosen by AIC. It adds a model-free low-rate plateau and warns when η0 is extrapolated or a parameter sits at its bound.
+- Measurement **Temperature transient (IR camera)**: t63–t99, first-order τ, steady state with a drift warning, and ΔT to a reference column.
+- Measurement **Azimuthal orientation (WAXS/SAXS)**: FWHM on a circularly averaged profile with a bootstrap standard error, Π, Hermans f, and a Gaussian-fit cross-check. A width set by noise is flagged.
+- `tests/test_published_data.py` runs against the papers' workbooks when they are available and is skipped otherwise; `tests/test_fibre_analysis.py` covers the new analysers.
+
 ## 1.3.0: Codex review fixes
 
 - **Importer:** every record is now validated, the first included. A row with more values than the header (or than the other rows, when there is no header) refuses the file and names its line numbers. Before, such rows were cut into the analysis. Empty trailing fields are still dropped, and short rows are kept as NaN. Excel sheets follow the same rule.

@@ -21,7 +21,8 @@ from typing import Any, Sequence
 import numpy as np
 from scipy import signal, stats
 
-from .curves import AnalysisResult, Metric, _clean_xy, _interp_crossing, _merge_duplicate_x, _r2, _smooth
+from .curves import (AnalysisResult, Metric, _bin_temperature, _clean_xy, _interp_crossing, _merge_duplicate_x,
+                     _r2, _smooth, _step_onset)
 
 __all__ = ["tga_steps", "dsc_event_table", "fit_k_vs_density", "porosity_summary", "lver_limit",
            "qc_flags", "CALIBRATION_MAX_AGE_DAYS"]
@@ -43,8 +44,12 @@ def tga_steps(temperature: Sequence[float], weight_pct: Sequence[float], *,
     """
     T, w = _clean_xy(temperature, weight_pct, sort=True, name="TGA steps")
     T, w = _merge_duplicate_x(T, w)
-    ws = _smooth(w)
-    dtg = _smooth(-np.gradient(ws, T))
+    # Peaks, valleys and onsets come from the temperature-binned curve (an isothermal hold
+    # otherwise gives dw/dT over hundredths of a degree); losses come from the raw curve,
+    # read at the step boundaries, so the steps still add up to the total loss exactly.
+    Tb, wb = _bin_temperature(T, w)
+    ws = _smooth(wb)
+    dtg = _smooth(-np.gradient(ws, Tb))
     top = float(np.nanmax(dtg))
     if not (top > 0):
         return []
@@ -54,12 +59,15 @@ def tga_steps(temperature: Sequence[float], weight_pct: Sequence[float], *,
     bounds = [0]
     for a, b in zip(peaks[:-1], peaks[1:]):
         bounds.append(int(a + np.argmin(dtg[a:b + 1])))
-    bounds.append(T.size - 1)
+    bounds.append(Tb.size - 1)
+    edge_T = [float(T[0])] + [float(Tb[b]) for b in bounds[1:-1]] + [float(T[-1])]
+    edge_w = [float(w[0])] + [float(np.interp(Tb[b], T, w)) for b in bounds[1:-1]] + [float(w[-1])]
     steps = []
     for i, p in enumerate(peaks):
         lo, hi = bounds[i], bounds[i + 1]
-        steps.append({"start": float(T[lo]), "end": float(T[hi]), "peak": float(T[p]),
-                      "rate": float(dtg[p]), "loss": float(w[lo] - w[hi])})
+        steps.append({"start": edge_T[i], "end": edge_T[i + 1], "peak": float(Tb[p]),
+                      "rate": float(dtg[p]), "loss": edge_w[i] - edge_w[i + 1],
+                      "onset": _step_onset(Tb, ws, dtg, lo, hi, int(p))})
     merged: list[dict[str, float]] = []
     for st in steps:
         if merged and st["loss"] < min_step_pct:

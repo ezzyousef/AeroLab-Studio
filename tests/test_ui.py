@@ -29,6 +29,17 @@ def test_every_measurement_has_its_demo_file(samples_dir):
         assert (samples_dir / measurement.sample).exists(), measurement.sample
 
 
+def test_every_demo_file_is_detected_as_its_own_measurement(samples_dir):
+    """A tag on a new measurement must not steal another's file (e.g. "thermal" in thermal_samples.csv)."""
+    from aerolab.io import readers as R
+    from aerolab.ui.pages.data import _index_of, _match_score, _name_score
+    for owner in {m.sample: m for m in M.MEASUREMENTS}:
+        ds = R.read_any(samples_dir / owner)[0]
+        scores = {m.id: _match_score(m, ds) + _name_score(m, ds.name) for m in M.MEASUREMENTS}
+        best = max(scores, key=lambda k: (scores[k], -_index_of(k)))
+        assert best in {m.id for m in M.MEASUREMENTS if m.sample == owner}, (owner, best)
+
+
 def test_column_matching_skips_irrelevant_columns():
     measurement = M.get("stress_strain")
     mapping = measurement.match_columns(["Time (s)", "Tensile strain (%)",
