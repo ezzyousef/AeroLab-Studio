@@ -24,6 +24,14 @@ N2_CROSS_SECTION = 0.162e-18   # m^2 per N2 molecule at 77 K
 AVOGADRO = 6.02214076e23
 MOLAR_VOLUME_STP = 22414.0     # cm^3/mol
 N2_LIQUID_FACTOR = 0.0015468   # cm^3 liquid per cm^3 STP
+# Adsorptive -> (molecular cross-section m^2, cm^3 liquid per cm^3 STP or None). Cross-sections are the
+# ISO 9277:2022 values; liquid Ar at 87.3 K is 1.395 g/cm^3 -> 28.64 cm^3/mol. Kr at 77 K is below its
+# triple point, so a Gurvich liquid volume does not apply.
+ADSORPTIVES = {
+    "N2 (77 K)": (N2_CROSS_SECTION, N2_LIQUID_FACTOR),
+    "Ar (87 K)": (0.142e-18, 39.948 / 1.395 / MOLAR_VOLUME_STP),
+    "Kr (77 K)": (0.202e-18, None),
+}
 _WIDTH_CAP = 6.0               # a DSC peak may not be integrated beyond 6x its half-width
 
 
@@ -694,7 +702,8 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
     if rate_s <= 0:
         raise ValueError("DSC: heating rate must be positive")
 
-    qs = _smooth(q)
+    win = _dsc_window(T, q)
+    qs = _smooth(q, win)
     lo, hi = peak_window if peak_window else (float(T[0]), float(T[-1]))
     mask = (T >= lo) & (T <= hi)
     Tm_region, q_region = T[mask], qs[mask]
@@ -703,28 +712,28 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
 
     # Every significant transition, not just the deepest one: a segmented polyurethane melts
     # in two steps, and the second would otherwise be mistaken for the glass transition.
-    endo_idx = _significant_peaks(Tm_region, q_region, direction=-1)
-    exo_idx = _significant_peaks(Tm_region, q_region, direction=+1)
+    endo_idx = _significant_peaks(Tm_region, q_region, direction=-1, win=win)
+    exo_idx = _significant_peaks(Tm_region, q_region, direction=+1, win=win)
     i_endo = int(np.argmin(q_region))
     i_exo = int(np.argmax(q_region))
     peak_endo_T = float(Tm_region[i_endo])
     peak_exo_T = float(Tm_region[i_exo])
 
-    dh_endo = _peak_enthalpy(Tm_region, q_region, i_endo, rate_s, direction=-1)
-    dh_exo = _peak_enthalpy(Tm_region, q_region, i_exo, rate_s, direction=+1)
+    dh_endo = _peak_enthalpy(Tm_region, q_region, i_endo, rate_s, direction=-1, win=win)
+    dh_exo = _peak_enthalpy(Tm_region, q_region, i_exo, rate_s, direction=+1, win=win)
 
     transitions = []
     offset = int(np.flatnonzero(mask)[0])
     windows: list[tuple[int, int]] = []
     for idx_list, direction, kind in ((endo_idx, -1, "endotherm"), (exo_idx, +1, "exotherm")):
         for i in idx_list:
-            limits = _peak_limits(Tm_region, q_region, int(i), direction)
+            limits = _peak_limits(Tm_region, q_region, int(i), direction, win=win)
             if limits is None:
                 continue
             windows.append((limits[0] + offset, limits[1] + offset))
             transitions.append({
                 "kind": kind, "T": float(Tm_region[i]),
-                "enthalpy": _peak_enthalpy(Tm_region, q_region, int(i), rate_s, direction),
+                "enthalpy": _peak_enthalpy(Tm_region, q_region, int(i), rate_s, direction, win=win),
                 "onset": float(Tm_region[limits[0]]), "end": float(Tm_region[limits[1]]),
             })
     transitions.sort(key=lambda t: t["T"])
@@ -760,8 +769,40 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
                           {"endotherm_up": endotherm_up, "transitions": transitions})
 
 
+def _dsc_window(T: np.ndarray, q: np.ndarray) -> int | None:
+    """Savitzky-Golay window for a DSC trace: at most half the width of its main peak.
+
+    The default window (5 % of the points) is set by point density, not by the signal: on a
+    dense scan it can span several peak widths, and the cubic filter then rings, which moves
+    the integration limits into the side lobes and inflates the enthalpy (up to +9.5 % on
+    clean Gaussian melts in the known-answer sweep). The width is measured on a first
+    smoothing and refined once; the default stays the upper limit, so broad peaks are
+    smoothed exactly as before.
+    """
+    n = q.size
+    default = max(5, int(n * 0.05) | 1)
+    if n < 20:
+        return None
+    win = default
+    for _ in range(2):
+        qs = _smooth(q, win)
+        dev = qs - np.median(qs)
+        i = int(np.argmax(np.abs(dev)))
+        half = abs(dev[i]) / 2.0
+        if half <= 0:
+            return None
+        l = i
+        while l > 0 and abs(dev[l - 1]) >= half and np.sign(dev[l - 1]) == np.sign(dev[i]):
+            l -= 1
+        r = i
+        while r < n - 1 and abs(dev[r + 1]) >= half and np.sign(dev[r + 1]) == np.sign(dev[i]):
+            r += 1
+        win = max(5, min(default, ((r - l + 1) // 2) | 1))
+    return win
+
+
 def _significant_peaks(T: np.ndarray, y: np.ndarray, direction: int,
-                       rel_prominence: float = 0.06, limit: int = 6) -> list[int]:
+                       rel_prominence: float = 0.06, limit: int = 6, win: int | None = None) -> list[int]:
     """Peaks that stand proud of their own local baseline, not just of their neighbours.
 
     Prominence measured on the raw signal is misleading here: the shallow rise *between*
@@ -786,7 +827,7 @@ def _significant_peaks(T: np.ndarray, y: np.ndarray, direction: int,
         departure = float(y[i] - baseline[i])
         if direction * departure < rel_prominence * span:
             continue
-        limits = _peak_limits(T, y, i, direction)
+        limits = _peak_limits(T, y, i, direction, win=win)
         if limits is None:
             continue
         kept.append((abs(departure), i))
@@ -834,7 +875,7 @@ def _glass_transition(T: np.ndarray, qs: np.ndarray, peak_windows: Sequence[tupl
 
 
 def _peak_limits(T: np.ndarray, q: np.ndarray, i_peak: int, direction: int,
-                 shoulder_fraction: float = 0.02) -> tuple[int, int] | None:
+                 shoulder_fraction: float = 0.02, win: int | None = None) -> tuple[int, int] | None:
     """Where one peak starts and ends: walk out to the nearest turning point on each side.
 
     This is the limits-and-chord construction DSC software uses. Walking to the turning
@@ -845,7 +886,7 @@ def _peak_limits(T: np.ndarray, q: np.ndarray, i_peak: int, direction: int,
     n = T.size
     if n < 5 or not (0 <= i_peak < n):
         return None
-    grad = _smooth(np.gradient(q, T))
+    grad = _smooth(np.gradient(q, T), win)
     span = float(np.ptp(q))
     flat = shoulder_fraction * span / max(float(np.ptp(T)), 1e-12)
 
@@ -897,9 +938,9 @@ def _chord(T: np.ndarray, q: np.ndarray, left: int, right: int) -> np.ndarray:
 
 
 def _peak_enthalpy(T: np.ndarray, q: np.ndarray, i_peak: int, rate_s: float, direction: int,
-                   shoulder_fraction: float = 0.02) -> float:
+                   shoulder_fraction: float = 0.02, win: int | None = None) -> float:
     """Integrate one peak against the chord through its limits. Returns J/g."""
-    limits = _peak_limits(T, q, i_peak, direction, shoulder_fraction)
+    limits = _peak_limits(T, q, i_peak, direction, shoulder_fraction, win)
     if limits is None:
         return float("nan")
     left, right = limits
@@ -941,7 +982,8 @@ def _rouquerol_problems(x: np.ndarray, v: np.ndarray, f: dict) -> list[str]:
 def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
                          bet_range: tuple[float, float] = (0.05, 0.30),
                          auto_range: bool = False,
-                         pore_volume_at: float = 0.99, branch: str = "auto") -> AnalysisResult:
+                         pore_volume_at: float = 0.99, branch: str = "auto",
+                         adsorptive: str = "N2 (77 K)") -> AnalysisResult:
     """Multipoint BET surface area, C constant, Gurvich pore volume and 4V/S pore size.
 
     `branch` says which branch the points are: "auto" works out adsorption-then-desorption
@@ -954,6 +996,9 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     Rouquerol consistency criteria; with `auto_range` the longest run of points inside
     `bet_range` that satisfies them is chosen. A negative C is refused outright.
     """
+    if adsorptive not in ADSORPTIVES:
+        raise ValueError(f"sorption: adsorptive must be one of {', '.join(ADSORPTIVES)}, not {adsorptive!r}")
+    sigma_m2, liquid_factor = ADSORPTIVES[adsorptive]
     x_raw = np.asarray(p_p0, float).ravel()
     v_raw = np.asarray(volume_stp, float).ravel()
     branch_note = ""
@@ -1013,18 +1058,21 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     sel, f = chosen
     problems = _rouquerol_problems(x[sel], v[sel], f)
     v_m, c_const = f["v_m"], f["C"]
-    surface = v_m * AVOGADRO * N2_CROSS_SECTION / MOLAR_VOLUME_STP        # m^2/g
+    surface = v_m * AVOGADRO * sigma_m2 / MOLAR_VOLUME_STP        # m^2/g
     var_sum = f["se_slope"] ** 2 + f["se_intercept"] ** 2 + 2.0 * f["cov_si"]
     se_vm = v_m ** 2 * math.sqrt(max(var_sum, 0.0))
-    se_surface = se_vm * AVOGADRO * N2_CROSS_SECTION / MOLAR_VOLUME_STP
+    se_surface = se_vm * AVOGADRO * sigma_m2 / MOLAR_VOLUME_STP
     x_lo, x_hi = float(x[sel].min()), float(x[sel].max())
 
     pv_note = f"Gurvich rule at p/p₀ = {pore_volume_at:g}"
-    if x.max() < pore_volume_at - 0.005:
+    if liquid_factor is None:
+        v_pore = float("nan")
+        pv_note = f"no Gurvich liquid volume for {adsorptive} (below its triple point)"
+    elif x.max() < pore_volume_at - 0.005:
         v_pore = float("nan")
         pv_note = f"isotherm ends at p/p₀ = {x.max():.3f}, below the Gurvich point {pore_volume_at:g}"
     else:
-        v_pore = float(np.interp(pore_volume_at, x, v) * N2_LIQUID_FACTOR)
+        v_pore = float(np.interp(pore_volume_at, x, v) * liquid_factor)
     d_pore = 4.0 * v_pore * 1e-6 / surface * 1e9 if surface > 0 and math.isfinite(v_pore) else float("nan")
     d_note = "4V/S, cylindrical pores"
     if math.isfinite(d_pore) and d_pore > 50:
@@ -1038,7 +1086,8 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     if branch_note:
         fit_note += f"; {branch_note}"
     metrics = [
-        Metric("BET surface area", float(surface), "m^2/g", fit_note + f"; ± {se_surface:.3g} (1 SE, fit only)",
+        Metric("BET surface area", float(surface), "m^2/g",
+               fit_note + f"; {adsorptive}, σ = {sigma_m2 * 1e18:.3f} nm²; ± {se_surface:.3g} (1 SE, fit only)",
                se=se_surface),
         Metric("Monolayer volume Vm", float(v_m), "cm^3/g", "STP", se=se_vm),
         Metric("BET C constant", float(c_const), "-", "a C below ~2 or above ~1000 suggests the wrong range"),
@@ -1053,7 +1102,8 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     }
     return AnalysisResult("sorption", metrics, curves,
                           {"slope": f["slope"], "intercept": f["intercept"], "range": (x_lo, x_hi),
-                           "criteria_problems": problems, "branch": branch, "branch_note": branch_note})
+                           "criteria_problems": problems, "branch": branch, "branch_note": branch_note,
+                           "adsorptive": adsorptive, "cross_section_nm2": sigma_m2 * 1e18})
 
 
 # ---------------------------------------------------------------------------
@@ -1148,8 +1198,12 @@ def analyze_thermal_point(k_mw_mk: float, density_g_cm3: float, cp_j_kgk: float,
     k_si = float(k_mw_mk) * 1e-3
     rho_si = float(density_g_cm3) * 1000.0
     cp = float(cp_j_kgk)
+    if not all(math.isfinite(v) for v in (k_si, rho_si, cp)):
+        raise ValueError("thermal: k, density and cp must be finite numbers")
     if min(k_si, rho_si, cp) <= 0:
         raise ValueError("thermal: k, density and cp must be positive")
+    if thickness_mm is not None and not (math.isfinite(float(thickness_mm)) and float(thickness_mm) >= 0):
+        raise ValueError("thermal: thickness must be a finite, non-negative number")
     alpha = k_si / (rho_si * cp)
     effusivity = math.sqrt(k_si * rho_si * cp)
     metrics = [

@@ -493,7 +493,7 @@ def analyze_azimuthal_profile(angle_deg: Sequence[float], intensity: Sequence[fl
     v = np.clip(i_s - base, 0.0, None)
     base_note = (f"baseline = minimum of the averaged profile ({base:.4g}) subtracted and clipped at 0"
                  if subtract_baseline else "no baseline subtracted")
-    v_herm = np.clip(i - base, 0.0, None)
+    v_herm = None
 
     flat = float(np.ptp(i)) <= 1e-12 * max(abs(float(i.max())), 1.0)
     if flat:
@@ -554,7 +554,28 @@ def analyze_azimuthal_profile(angle_deg: Sequence[float], intensity: Sequence[fl
                       + (", with a second peak 180° away (full-circle profile)" if full_circle else "")
                       + "; compare with the direct FWHM — a large difference means the peak is not Gaussian or is noisy")
 
-    # Hermans orientation factor
+    # Hermans orientation factor. The sin(alpha) weighting gives a narrow peak very little weight, so
+    # the floor must be known to ~0.1 % of the peak: the minimum of a noisy profile sits ~2 sigma low
+    # (f = 0.49 for a true 0.98 at 0.5 % noise in the known-answer sweep). The floor is therefore the
+    # plain mean of the raw points more than 2 FWHM from the peak (and from its 180 deg partner), which
+    # is unbiased; if too few points lie there, the mean of the lowest 5 % of the averaged profile.
+    if v_herm is None:
+        base_h, base_h_note = 0.0, "no baseline"
+        if subtract_baseline:
+            far = np.zeros(a.size, bool)
+            if math.isfinite(fwhm):
+                d = np.abs(np.mod(a - peak + 90.0, 180.0) - 90.0)    # distance to the peak or its 180 deg partner
+                far = d > 2.0 * fwhm
+            if far.sum() >= max(10, 0.15 * a.size):
+                base_h = float(np.mean(i[far]))
+                base_h_note = f"floor = mean of {int(far.sum())} raw points > 2 FWHM from the peak ({base_h:.4g})"
+            else:
+                k_low = max(3, int(math.ceil(0.05 * i_s.size)))
+                base_h = float(np.mean(np.sort(i_s)[:k_low]))
+                base_h_note = f"floor = mean of the lowest 5 % of the averaged profile ({base_h:.4g}); no peak-free region"
+        v_herm = i - base_h
+    else:
+        base_h_note = "flat profile"
     axis = (peak + 90.0) if reflection == "equatorial" else peak
     alpha = np.abs(np.mod(a - axis + 90.0, 180.0) - 90.0)   # unsmoothed, so smoothing cannot broaden ⟨cos²⟩
     bins = np.minimum(np.floor(alpha).astype(int), 89)
@@ -569,18 +590,18 @@ def analyze_azimuthal_profile(angle_deg: Sequence[float], intensity: Sequence[fl
         den = float(np.trapezoid(mean_i * np.sin(ar), ar))
         if den > 0:
             num = float(np.trapezoid(mean_i * np.sin(ar) * np.cos(ar) ** 2, ar))
-            cos2 = num / den
+            cos2 = min(max(num / den, 0.0), 1.0)
     if math.isfinite(cos2):
         f_normal = (3.0 * cos2 - 1.0) / 2.0
         if reflection == "equatorial":
             f_val = -2.0 * f_normal
             f_note = ("equatorial reflection converted to the chain axis with f = −2·f(hk0), which assumes "
                       f"cylindrical symmetry about the chain axis; ⟨cos²α⟩ = {cos2:.4f} from 1° bins, "
-                      f"fibre axis at {axis % 360:.1f}°; {base_note}")
+                      f"fibre axis at {axis % 360:.1f}°; {base_h_note}")
         else:
             f_val = f_normal
             f_note = (f"f = (3⟨cos²α⟩ − 1)/2 with ⟨cos²α⟩ = {cos2:.4f} from 1° bins weighted by sinα, "
-                      f"fibre axis at {axis % 360:.1f}°; {base_note}")
+                      f"fibre axis at {axis % 360:.1f}°; {base_h_note}")
         if flat:
             f_note += "; flat profile treated as isotropic (raw intensity used)"
     else:

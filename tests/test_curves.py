@@ -220,3 +220,22 @@ def test_degenerate_input_never_crashes(name, call):
     assert result.metrics, name
     for metric in result.metrics:               # NaN is allowed; anything unprintable is not
         assert isinstance(metric.value, float), f"{name}: {metric.name}"
+
+
+def test_bet_adsorptive_sets_cross_section_and_liquid_volume():
+    """ISO 9277 cross-sections: the area scales as sigma; Ar uses liquid Ar for Gurvich; Kr has none."""
+    import math
+    x = np.linspace(0.02, 0.995, 60)
+    c, vm = 80.0, 30.0
+    v = vm * c * x / ((1 - x) * (1 + (c - 1) * x))
+    v = np.minimum(v, 400.0)
+    res = {g: C.analyze_sorption_bet(x, v, adsorptive=g) for g in C.ADSORPTIVES}
+    n2 = res["N2 (77 K)"].value("BET surface area")
+    assert n2 == pytest.approx(vm * 6.02214076e23 * 0.162e-18 / 22414.0, rel=1e-3)
+    assert res["Ar (87 K)"].value("BET surface area") == pytest.approx(n2 * 0.142 / 0.162, rel=1e-12)
+    assert res["Kr (77 K)"].value("BET surface area") == pytest.approx(n2 * 0.202 / 0.162, rel=1e-12)
+    assert res["Ar (87 K)"].value("Total pore volume") == pytest.approx(
+        res["N2 (77 K)"].value("Total pore volume") * (39.948 / 1.395 / 22414.0) / 0.0015468, rel=1e-9)
+    assert math.isnan(res["Kr (77 K)"].value("Total pore volume"))
+    with pytest.raises(ValueError, match="adsorptive"):
+        C.analyze_sorption_bet(x, v, adsorptive="CO2")

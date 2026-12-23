@@ -115,9 +115,47 @@ Each one has a SYNTHETIC demo file (`build_assets/make_synthetic_samples.py`), o
 | FWHM HS 126.5°, CS 159.5° (Supp. 8c) | The HS and CS profiles are almost flat: the peak is about 10–20 % above the background and of the order of the noise. The direct FWHM is 66 ± 13° (HS) and 24 ± 34° (CS); the Gaussian fit gives 83° and 38–300°. **The data cannot support these widths or a ranking between them.** AeroLab flags both. |
 | FWHM LS 80.75° | 88 ± 5° direct (10° averaging), 91° Gaussian fit. Consistent within about 2 SE. |
 
-## 6. Running the checks
+## 6. Wider validation: certified references, open datasets and known answers
+
+### 6.1 Certified and open reference data
+
+The data are in `validation_data/` (git-ignored; each folder has a `SOURCE.md` with DOI, licence and the published values). Tests: `tests/test_online_reference_data.py`.
+
+| Dataset | Analyser | Reference | AeroLab | Verdict |
+|---|---|---|---|---|
+| NIST StRD Norris (linear) | k vs density fit | B1 = 1.00211681802045 | 1.0021168180204547 | Agree (1e-15) |
+| NIST StRD Pontius (quadratic) | polynomial fit | certified B0–B2 | equal to 1e-12 | Agree |
+| NIST StRD Misra1a, BoxBOD | Kelvin–Voigt creep model | certified b1, b2, RSS | equal to 1e-8 / 7e-6 | Agree |
+| BAM-P114/115/116 TiO₂, N₂ | BET | 24–25 / 140–154 / 305–345 m²/g | 24.67 / 150.3 / 333.3 | Agree |
+| BAM-P114/115/116 TiO₂, Ar | BET, adsorptive Ar | 20 / 129–135 / 300–310 m²/g | 20.0 / 130.9 / 309.4 | Agree (needed the new gas option) |
+| BAM-P109 microporous carbon, N₂ / Ar | BET, low-pressure range | 1372–1420 / 1379 m²/g | 1373.5 / 1379.4 | Agree |
+| Polycarbonate, 5 strain rates (Zenodo 20764865) | stress–strain | UTS, break strain | within 1 % / 12 % | Agree |
+| Polycarbonate modulus | stress–strain | 2.2–2.4 GPa | 2.0–2.76 GPa | Method-dependent (fit window; AeroLab flags it) |
+| Ethylene vitrimer DSC, 10 traces (Zenodo 8008831) | DSC | Tm 43.5–64.1 °C | within 0.5 °C | Agree |
+| Ethylene vitrimer ΔHm | DSC | ~87–112 J/g | depends on limits | Method-dependent (integration limits) |
+| S960 steel, UD90 carbon/epoxy S–N (Zenodo 13968892, 17578380) | Basquin | ASTM E739 regression | equal to 1e-9 | Agree |
+| PBT creep, 16.7 and 22.2 MPa (Zenodo 7284165) | creep models | global optimum | equal | Agree |
+| PBT creep, 11.1 MPa | Burgers | RSS 1.715e-9 | was 2.497e-9, now 1.715e-9 | **Software problem, fixed** |
+
+No open raw data with published values were found for TGA, Herschel–Bulkley, G′/G″ crossover, azimuthal profiles or heating transients; the known-answer sweep covers them.
+
+### 6.2 Known-answer sweep
+
+`tests/test_known_truth_sweep.py` draws random true parameters over wide physical ranges for every analyser, builds the curve from the textbook equation, adds 0, 0.5 or 2 % noise (40 cases each), and checks the recovered values against tolerances derived from the noise (4.5 standard errors). It also runs 127 edge cases (few points, NaN, unsorted, reversed, duplicated, zero or negative values): each must give the right answer or a clear error.
+
+Defects it found, all fixed: creep/relaxation premature convergence; DSC smoothing window wider than the peak (ΔH up to +9.5 %); Hermans floor bias (f 0.49 for 0.98); thermal point accepted NaN.
+
+Known limitations, kept and reported as expected failures with their reason:
+- **Hermans f** of a very narrow peak at 0.5–2 % noise: the sinα weighting makes f sensitive to the noise of the floor (4 of 120 noisy cases). This is a statistical limit, not a bias.
+- **TGA** at 2 % noise (0.4–1.9 wt % scatter, far above instrument noise): noise spikes are counted as DTG peaks and steps. All 0.5 % cases pass.
+- **Modulus** at 2 % noise: the automatic window picks the steepest stretch, which biases E high by about 0.4 standard errors on average.
+- **Permanent set** on concave unloading curves: the load approaches zero tangentially, so the zero-load strain is ill-defined under noise (median error 21 % at 0.5 % noise). Any zero-crossing rule shares this.
+
+## 7. Running the checks
 
 ```
 set AEROLAB_PUBLISHED_DATA=E:\Aramid
 python -m pytest tests/test_published_data.py tests/test_fibre_analysis.py -q
+python -m pytest tests/test_online_reference_data.py -q      # needs validation_data/
+python -m pytest tests/test_known_truth_sweep.py -q -rx      # about 5 minutes
 ```

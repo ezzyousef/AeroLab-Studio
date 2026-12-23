@@ -9,6 +9,11 @@ The analysers were run on the raw source data of three *Nature Communications* p
 - **Cyclic tension:** for a specimen that goes slack (stress below zero on unloading), the permanent set is now the interpolated σ = 0 crossing. It used to be the crosshead limit, the same value on every cycle. Each cycle records which method was used.
 - **Automatic modulus window:** the window must now end before the stress first reaches 25 % of its maximum. A late straight stretch was chosen before: 73 instead of 81.9 MPa on a gradient fibre.
 
+- **Creep and relaxation fits** are now done in scaled units. Compliance near 1e-4 1/MPa next to 1/η near 1e-11 made `curve_fit` stop early: on PBT creep data (Zenodo 7284165, 11.1 MPa) the Burgers residual was 46 % above the optimum and the AIC picked the wrong model.
+- **DSC smoothing** now adapts to the peak: the Savitzky–Golay window is at most half the main peak's width. The fixed 5 %-of-points window rang on dense scans and inflated ΔH by up to 9.5 % on clean peaks.
+- **Hermans f** now takes its floor from the mean of the raw points more than 2 FWHM from the peak. The minimum of the noisy profile sat about 2σ low and pulled f from 0.98 to 0.49 at 0.5 % noise.
+- **Thermal point** refuses NaN or infinite inputs instead of returning NaN.
+
 **New**
 - A fixed modulus window option for stress–strain, validated, for example "0.05, 0.25".
 - Time sweeps in the crossover measurement, which read the gel time.
@@ -16,6 +21,8 @@ The analysers were run on the raw source data of three *Nature Communications* p
 - Measurement **Viscosity curve (Cross / Carreau–Yasuda)**: η0, η∞, λ and shear-thinning index, with the model chosen by AIC. It adds a model-free low-rate plateau and warns when η0 is extrapolated or a parameter sits at its bound.
 - Measurement **Temperature transient (IR camera)**: t63–t99, first-order τ, steady state with a drift warning, and ΔT to a reference column.
 - Measurement **Azimuthal orientation (WAXS/SAXS)**: FWHM on a circularly averaged profile with a bootstrap standard error, Π, Hermans f, and a Gaussian-fit cross-check. A width set by noise is flagged.
+- BET **adsorptive gas** option (N₂ 77 K, Ar 87 K, Kr 77 K): ISO 9277 cross-sections and the matching liquid density for the Gurvich pore volume. Argon areas were 14 % high with the N₂ cross-section.
+- `tests/test_known_truth_sweep.py`: about 2,500 synthetic cases with known answers (every analyser, 0 / 0.5 / 2 % noise, plus 127 edge cases). `tests/test_online_reference_data.py`: NIST StRD certified fits, BAM certified BET areas and open Zenodo datasets, skipped when `validation_data/` is absent.
 - `tests/test_published_data.py` runs against the papers' workbooks when they are available and is skipped otherwise; `tests/test_fibre_analysis.py` covers the new analysers.
 
 ## 1.3.0: Codex review fixes

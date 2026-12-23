@@ -681,9 +681,13 @@ MEASUREMENTS: tuple[Measurement, ...] = (
                    "auto handles adsorption followed by desorption. A file whose pressure only falls "
                    "must be declared adsorption (listed high-to-low) or desorption.",
                    choices=("auto", "adsorption", "desorption")),
+            Option("adsorptive", "Adsorptive gas", "choice", "N2 (77 K)",
+                   "Sets the molecular cross-section (ISO 9277: N₂ 0.162, Ar 0.142, Kr 0.202 nm²) "
+                   "and the liquid density used for the Gurvich pore volume.",
+                   choices=tuple(C.ADSORPTIVES)),
         ),
         plots=(
-            Plot("isotherm", "N₂ adsorption isotherm", "Relative pressure p/p₀", "-",
+            Plot("isotherm", "Adsorption isotherm", "Relative pressure p/p₀", "-",
                  "Adsorbed volume", "cm³/g",
                  (Series("isotherm", "Isotherm", "scatter+line", "data"),)),
             Plot("bet", "BET plot", "Relative pressure p/p₀", "-",
