@@ -23,9 +23,9 @@ Three kinds of check are used. Each row says which one it is.
   catches unit slips, wrong constants and swapped arguments. It cannot catch a formula
   that is wrong in the paper.
 
-## 1. Equation library: 59 of 59 equations (consistency)
+## 1. Equation library: 61 of 61 equations (consistency)
 
-`tests/test_equation_oracles.py`, 84 tests. Every registered equation has an independent
+`tests/test_equation_oracles.py`, 86 tests. Every registered equation has an independent
 oracle. `test_every_equation_has_an_independent_oracle` fails if an equation is added
 without one. Sixteen results are also checked against values worked by hand:
 

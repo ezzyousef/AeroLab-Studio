@@ -24,6 +24,14 @@ N2_CROSS_SECTION = 0.162e-18   # m^2 per N2 molecule at 77 K
 AVOGADRO = 6.02214076e23
 MOLAR_VOLUME_STP = 22414.0     # cm^3/mol
 N2_LIQUID_FACTOR = 0.0015468   # cm^3 liquid per cm^3 STP
+# Adsorptive -> (molecular cross-section m^2, cm^3 liquid per cm^3 STP or None). Cross-sections are the
+# ISO 9277:2022 values; liquid Ar at 87.3 K is 1.395 g/cm^3 -> 28.64 cm^3/mol. Kr at 77 K is below its
+# triple point, so a Gurvich liquid volume does not apply.
+ADSORPTIVES = {
+    "N2 (77 K)": (N2_CROSS_SECTION, N2_LIQUID_FACTOR),
+    "Ar (87 K)": (0.142e-18, 39.948 / 1.395 / MOLAR_VOLUME_STP),
+    "Kr (77 K)": (0.202e-18, None),
+}
 _WIDTH_CAP = 6.0               # a DSC peak may not be integrated beyond 6x its half-width
 
 
@@ -146,7 +154,9 @@ def analyze_stress_strain(strain_pct: Sequence[float], stress_mpa: Sequence[floa
 
     # Young's modulus -------------------------------------------------------
     if modulus_range is not None:
-        lo, hi = modulus_range
+        if len(modulus_range) != 2 or not modulus_range[0] < modulus_range[1]:
+            raise ValueError("modulus window must be two strains in %, lower first (e.g. 0.05, 0.25)")
+        lo, hi = (float(v) for v in modulus_range)
         mask = (e >= lo) & (e <= hi)
         if mask.sum() < 3:
             raise ValueError("modulus_range selects fewer than 3 points")
@@ -215,12 +225,24 @@ def _auto_modulus(e: np.ndarray, s: np.ndarray, min_window: int,
     them come from cumulative sums, so dense files stay fast. The span floor is what keeps
     a short, noisy run of points from posing as the steepest (and "most linear") region.
     Among candidates whose slope is within 70 % of the steepest, the highest R² wins.
+
+    The search stops where the stress first reaches 25 % of its maximum. An *initial*
+    modulus belongs to the start of the curve, and a later straight stretch of similar
+    slope (common in ductile aerogel fibres) is otherwise picked for its better R²: on a
+    published gradient aramid fibre that gave 73 MPa at 10.7–12.4 % strain instead of the
+    81 MPa of the first 2 %. If too few points lie below 25 %, the first half is used.
     """
     n = e.size
     if n < 4:
         return float("nan"), float("nan"), (float(e[0]), float(e[-1]))
     x = e / 100.0
-    limit = max(4, int(n * 0.5))
+    half = max(4, int(n * 0.5))
+    limit = half
+    reached = np.flatnonzero(s >= 0.25 * float(np.max(s)))
+    if reached.size:
+        cut = int(reached[0]) + 1
+        if cut >= 2 * max(4, min_window):
+            limit = min(limit, cut)          # windows must end before 25 % of the maximum stress
     xs, ys = x[:limit], s[:limit]
     cx = np.concatenate([[0.0], np.cumsum(xs)])
     cy = np.concatenate([[0.0], np.cumsum(ys)])
@@ -229,8 +251,10 @@ def _auto_modulus(e: np.ndarray, s: np.ndarray, min_window: int,
     cxy = np.concatenate([[0.0], np.cumsum(xs * ys)])
 
     # A short curve may not reach the span floor within its first half; ask for what it can give.
-    min_span_pct = min(min_span_pct, 0.5 * float(e[limit - 1] - e[0]))
-    lengths = {max(4, min_window), int(limit * 0.05), int(limit * 0.10), int(limit * 0.2), int(limit * 0.3)}
+    # Window lengths and the span floor still scale with the first half of the curve, so the
+    # cutoff above only limits where a window may lie, not how long it is.
+    min_span_pct = min(min_span_pct, 0.5 * float(e[half - 1] - e[0]), 0.9 * float(e[limit - 1] - e[0]))
+    lengths = {max(4, min_window), int(half * 0.05), int(half * 0.10), int(half * 0.2), int(half * 0.3)}
     step = float(np.median(np.diff(e[:limit])))
     if step > 0:
         # Dense files: the fractional lengths may all span less than the floor.
@@ -302,10 +326,24 @@ def analyze_cyclic_tension(strain_pct: Sequence[float], stress_mpa: Sequence[flo
         # Permanent set = strain where the unloading branch reaches zero load. Normally that is
         # simply the end of the branch; if the test never unloads fully, extrapolate to sigma = 0.
         ps = float("nan")
+        slack = False
         if unload_e.size >= 2:
             threshold = zero_stress_fraction * peak_stress
             unloaded = np.flatnonzero(unload_s <= threshold)
-            if unloaded.size:
+            # Strictly negative: a reading clipped at exactly zero is a load-cell noise
+            # floor (the fibre may still be carrying a little load), not a slack specimen.
+            through_zero = np.flatnonzero(unload_s[1:] < 0.0) + 1
+            if through_zero.size and unload_s[through_zero[0] - 1] >= 0.0:
+                # The stress went through zero: the specimen went slack (or buckled) while
+                # the crosshead kept returning, often to a fixed lower strain limit. From
+                # here on the strain is crosshead travel, not specimen recovery, so the set
+                # is where the load reached zero (interpolated), not the smallest strain.
+                k = int(through_zero[0])
+                s0, s1 = float(unload_s[k - 1]), float(unload_s[k])
+                e0, e1 = float(unload_e[k - 1]), float(unload_e[k])
+                ps = e0 + (e1 - e0) * s0 / (s0 - s1) if s0 != s1 else e1
+                slack = True
+            elif unloaded.size:
                 # The furthest the fibre sprang back. Taking the smallest strain (rather than the
                 # first sub-threshold point) keeps the answer stable when the load cell noise floor
                 # makes the tail of the branch read zero for many points.
@@ -328,6 +366,7 @@ def analyze_cyclic_tension(strain_pct: Sequence[float], stress_mpa: Sequence[flo
             "loading_energy": abs(area_load), "unloading_energy": abs(area_unload),
             "permanent_set": ps, "elastic_recovery": er,
             "er_ratio": er / peak_strain * 100.0 if peak_strain else float("nan"),
+            "slack": slack,
             "hysteresis_energy": hysteresis,
             "dissipation_ratio": hysteresis / abs(area_load) * 100.0 if area_load else float("nan"),
         })
@@ -337,9 +376,13 @@ def analyze_cyclic_tension(strain_pct: Sequence[float], stress_mpa: Sequence[flo
         raise ValueError("cyclic: no complete cycle detected")
 
     first, last = rows[0], rows[-1]
+    n_slack = sum(1 for r in rows if r["slack"])
+    set_note = (f"strain where the unloading stress reached zero; the specimen went slack in {n_slack} of "
+                f"{len(rows)} cycles, so later crosshead travel is excluded" if n_slack else
+                "smallest strain on the unloading branch below the zero-stress threshold")
     metrics = [
         Metric("Cycles detected", float(len(rows)), "cycles"),
-        Metric("Permanent set, cycle 1", first["permanent_set"], "%"),
+        Metric("Permanent set, cycle 1", first["permanent_set"], "%", set_note),
         Metric("Permanent set, last cycle", last["permanent_set"], "%"),
         Metric("Permanent set change", last["permanent_set"] - first["permanent_set"], "%"),
         Metric("ER/εmax, cycle 1", first["er_ratio"], "%"),
@@ -523,6 +566,7 @@ def analyze_tga(temperature: Sequence[float], weight_pct: Sequence[float], *,
     """
     T, w = _clean_xy(temperature, weight_pct, sort=True, name="TGA")
     T, w = _merge_duplicate_x(T, w)
+    Tb, wb = _bin_temperature(T, w)
     basis_note = "relative to the first point"
     if dry_basis_at is not None and math.isfinite(float(dry_basis_at)):
         w0 = float(np.interp(float(dry_basis_at), T, w))
@@ -541,20 +585,26 @@ def analyze_tga(temperature: Sequence[float], weight_pct: Sequence[float], *,
         metrics.append(Metric(f"T at {thr:g} % loss", t_thr if t_thr is not None else float("nan"), "°C",
                               basis_note))
 
-    dtg = -np.gradient(_smooth(w), T)
+    # Derivatives are taken on the binned curve: an isothermal hold logs the same few
+    # hundredths of a degree many times, and dw/dT across those steps is meaningless.
+    dtg = -np.gradient(_smooth(wb), Tb)
     dtg_s = _smooth(dtg)
     peaks, props = signal.find_peaks(dtg_s, prominence=float(np.nanmax(dtg_s)) * 0.08 if np.nanmax(dtg_s) > 0 else None)
     for i, p in enumerate(peaks[:3], start=1):
-        metrics.append(Metric(f"DTG peak {i}", float(T[p]), "°C", f"rate {dtg_s[p]:.3f} %/°C"))
+        metrics.append(Metric(f"DTG peak {i}", float(Tb[p]), "°C", f"rate {dtg_s[p]:.3f} %/°C"))
     residue_note = f"at {T[-1]:.0f} °C, % of the initial weight"
     if dry_basis_at is not None and math.isfinite(float(dry_basis_at)):
         residue_note += f"; {w[-1] / w0 * 100.0:.2f} % on the dry basis"
     metrics.append(Metric("Residue at final temperature", float(w[-1]), "%", residue_note))
     metrics.append(Metric("Total mass loss", float(loss[-1]), "%", basis_note))
-    metrics.append(Metric("Onset temperature", _onset_temperature(T, w), "°C",
-                          "steepest-descent tangent meets the initial plateau level (mean of the first 5 % of points)"))
     from .materials import tga_steps
     steps = tga_steps(T, w)
+    main = max(steps, key=lambda st: st["loss"]) if steps else None
+    onset = float(main["onset"]) if main else float("nan")
+    metrics.append(Metric("Onset temperature", onset, "°C",
+                          (f"extrapolated onset of the largest step ({main['start']:.0f}–{main['end']:.0f} °C): "
+                           "the tangent at its maximum rate meets the baseline fitted just before the step "
+                           "(ISO 11358-1)") if main else "no decomposition step found"))
     metrics.append(Metric("Decomposition steps", float(len(steps)), "steps",
                           "split at the valleys of the DTG curve; steps under 1 % are merged"))
     for i, st in enumerate(steps, start=1):
@@ -562,8 +612,53 @@ def analyze_tga(temperature: Sequence[float], weight_pct: Sequence[float], *,
                               f"{st['start']:.0f}–{st['end']:.0f} °C, DTG peak {st['peak']:.0f} °C "
                               "(% of the initial weight)"))
 
-    curves = {"TGA": (T, w), "DTG": (T, dtg_s), "mass loss": (T, loss)}
-    return AnalysisResult("tga", metrics, curves, {"peaks": [float(T[p]) for p in peaks], "steps": steps})
+    curves = {"TGA": (T, w), "DTG": (Tb, dtg_s), "mass loss": (T, loss)}
+    return AnalysisResult("tga", metrics, curves, {"peaks": [float(Tb[p]) for p in peaks], "steps": steps})
+
+
+def _bin_temperature(T: np.ndarray, w: np.ndarray, width: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Average a sorted TGA curve into temperature bins (default 0.5 °C or span/4000).
+
+    Each bin keeps the mean temperature and mean weight of its points, so a well-spaced
+    curve passes through unchanged and an isothermal hold collapses to one point.
+    """
+    if width is None:
+        width = max(0.5, float(np.ptp(T)) / 4000.0)
+    idx = np.floor((T - T[0]) / width).astype(np.int64)
+    _, inv = np.unique(idx, return_inverse=True)
+    counts = np.bincount(inv)
+    Tb = np.bincount(inv, weights=T) / counts
+    wb = np.bincount(inv, weights=w) / counts
+    if Tb.size < 3:
+        return T, w
+    return Tb, wb
+
+
+def _step_onset(T: np.ndarray, ws: np.ndarray, rate: np.ndarray, lo: int, hi: int, peak: int) -> float:
+    """Extrapolated onset of one TGA step (ISO 11358-1, ASTM E2550).
+
+    `ws` is the smoothed weight and `rate` the smoothed −dw/dT. The tangent at the step's
+    maximum rate is intersected with the baseline before it: a straight line fitted to the
+    stretch from the step start to the last point where the rate is below 10 % of the
+    peak rate (a slow drift before the step is then followed, not ignored). With fewer
+    than three such points the baseline is the level at the step start.
+    """
+    if not (lo <= peak <= hi) or rate[peak] <= 0:
+        return float("nan")
+    slope = -float(rate[peak])
+    quiet = np.flatnonzero(rate[lo:peak + 1] < 0.1 * rate[peak]) + lo
+    if quiet.size:
+        j = int(quiet[-1])
+        sel = slice(lo, j + 1)
+        if j - lo + 1 >= 3 and np.ptp(T[sel]) > 0:
+            b, a = np.polyfit(T[sel], ws[sel], 1)
+        else:
+            a, b = float(ws[lo]), 0.0
+    else:
+        a, b = float(ws[lo]), 0.0
+    if slope == b:
+        return float("nan")
+    return float((a - ws[peak] + slope * T[peak]) / (slope - b))
 
 
 def _merge_duplicate_x(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -576,19 +671,6 @@ def _merge_duplicate_x(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.nda
     if ux.size < 3:
         raise ValueError("fewer than 3 distinct x values")
     return ux, sums / counts
-
-
-def _onset_temperature(T: np.ndarray, w: np.ndarray) -> float:
-    """Extrapolated onset: intersection of the baseline and the steepest-descent tangent."""
-    dw = np.gradient(_smooth(w), T)
-    i = int(np.argmin(dw))
-    if i <= 1 or i >= T.size - 2:
-        return float("nan")
-    slope = float(dw[i])
-    if slope == 0:
-        return float("nan")
-    baseline = float(np.mean(w[: max(2, int(T.size * 0.05))]))
-    return float(T[i] + (baseline - w[i]) / slope)
 
 
 # ---------------------------------------------------------------------------
@@ -620,7 +702,8 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
     if rate_s <= 0:
         raise ValueError("DSC: heating rate must be positive")
 
-    qs = _smooth(q)
+    win = _dsc_window(T, q)
+    qs = _smooth(q, win)
     lo, hi = peak_window if peak_window else (float(T[0]), float(T[-1]))
     mask = (T >= lo) & (T <= hi)
     Tm_region, q_region = T[mask], qs[mask]
@@ -629,28 +712,28 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
 
     # Every significant transition, not just the deepest one: a segmented polyurethane melts
     # in two steps, and the second would otherwise be mistaken for the glass transition.
-    endo_idx = _significant_peaks(Tm_region, q_region, direction=-1)
-    exo_idx = _significant_peaks(Tm_region, q_region, direction=+1)
+    endo_idx = _significant_peaks(Tm_region, q_region, direction=-1, win=win)
+    exo_idx = _significant_peaks(Tm_region, q_region, direction=+1, win=win)
     i_endo = int(np.argmin(q_region))
     i_exo = int(np.argmax(q_region))
     peak_endo_T = float(Tm_region[i_endo])
     peak_exo_T = float(Tm_region[i_exo])
 
-    dh_endo = _peak_enthalpy(Tm_region, q_region, i_endo, rate_s, direction=-1)
-    dh_exo = _peak_enthalpy(Tm_region, q_region, i_exo, rate_s, direction=+1)
+    dh_endo = _peak_enthalpy(Tm_region, q_region, i_endo, rate_s, direction=-1, win=win)
+    dh_exo = _peak_enthalpy(Tm_region, q_region, i_exo, rate_s, direction=+1, win=win)
 
     transitions = []
     offset = int(np.flatnonzero(mask)[0])
     windows: list[tuple[int, int]] = []
     for idx_list, direction, kind in ((endo_idx, -1, "endotherm"), (exo_idx, +1, "exotherm")):
         for i in idx_list:
-            limits = _peak_limits(Tm_region, q_region, int(i), direction)
+            limits = _peak_limits(Tm_region, q_region, int(i), direction, win=win)
             if limits is None:
                 continue
             windows.append((limits[0] + offset, limits[1] + offset))
             transitions.append({
                 "kind": kind, "T": float(Tm_region[i]),
-                "enthalpy": _peak_enthalpy(Tm_region, q_region, int(i), rate_s, direction),
+                "enthalpy": _peak_enthalpy(Tm_region, q_region, int(i), rate_s, direction, win=win),
                 "onset": float(Tm_region[limits[0]]), "end": float(Tm_region[limits[1]]),
             })
     transitions.sort(key=lambda t: t["T"])
@@ -686,8 +769,40 @@ def analyze_dsc(temperature: Sequence[float], heat_flow: Sequence[float], *,
                           {"endotherm_up": endotherm_up, "transitions": transitions})
 
 
+def _dsc_window(T: np.ndarray, q: np.ndarray) -> int | None:
+    """Savitzky-Golay window for a DSC trace: at most half the width of its main peak.
+
+    The default window (5 % of the points) is set by point density, not by the signal: on a
+    dense scan it can span several peak widths, and the cubic filter then rings, which moves
+    the integration limits into the side lobes and inflates the enthalpy (up to +9.5 % on
+    clean Gaussian melts in the known-answer sweep). The width is measured on a first
+    smoothing and refined once; the default stays the upper limit, so broad peaks are
+    smoothed exactly as before.
+    """
+    n = q.size
+    default = max(5, int(n * 0.05) | 1)
+    if n < 20:
+        return None
+    win = default
+    for _ in range(2):
+        qs = _smooth(q, win)
+        dev = qs - np.median(qs)
+        i = int(np.argmax(np.abs(dev)))
+        half = abs(dev[i]) / 2.0
+        if half <= 0:
+            return None
+        l = i
+        while l > 0 and abs(dev[l - 1]) >= half and np.sign(dev[l - 1]) == np.sign(dev[i]):
+            l -= 1
+        r = i
+        while r < n - 1 and abs(dev[r + 1]) >= half and np.sign(dev[r + 1]) == np.sign(dev[i]):
+            r += 1
+        win = max(5, min(default, ((r - l + 1) // 2) | 1))
+    return win
+
+
 def _significant_peaks(T: np.ndarray, y: np.ndarray, direction: int,
-                       rel_prominence: float = 0.06, limit: int = 6) -> list[int]:
+                       rel_prominence: float = 0.06, limit: int = 6, win: int | None = None) -> list[int]:
     """Peaks that stand proud of their own local baseline, not just of their neighbours.
 
     Prominence measured on the raw signal is misleading here: the shallow rise *between*
@@ -712,7 +827,7 @@ def _significant_peaks(T: np.ndarray, y: np.ndarray, direction: int,
         departure = float(y[i] - baseline[i])
         if direction * departure < rel_prominence * span:
             continue
-        limits = _peak_limits(T, y, i, direction)
+        limits = _peak_limits(T, y, i, direction, win=win)
         if limits is None:
             continue
         kept.append((abs(departure), i))
@@ -760,7 +875,7 @@ def _glass_transition(T: np.ndarray, qs: np.ndarray, peak_windows: Sequence[tupl
 
 
 def _peak_limits(T: np.ndarray, q: np.ndarray, i_peak: int, direction: int,
-                 shoulder_fraction: float = 0.02) -> tuple[int, int] | None:
+                 shoulder_fraction: float = 0.02, win: int | None = None) -> tuple[int, int] | None:
     """Where one peak starts and ends: walk out to the nearest turning point on each side.
 
     This is the limits-and-chord construction DSC software uses. Walking to the turning
@@ -771,7 +886,7 @@ def _peak_limits(T: np.ndarray, q: np.ndarray, i_peak: int, direction: int,
     n = T.size
     if n < 5 or not (0 <= i_peak < n):
         return None
-    grad = _smooth(np.gradient(q, T))
+    grad = _smooth(np.gradient(q, T), win)
     span = float(np.ptp(q))
     flat = shoulder_fraction * span / max(float(np.ptp(T)), 1e-12)
 
@@ -823,9 +938,9 @@ def _chord(T: np.ndarray, q: np.ndarray, left: int, right: int) -> np.ndarray:
 
 
 def _peak_enthalpy(T: np.ndarray, q: np.ndarray, i_peak: int, rate_s: float, direction: int,
-                   shoulder_fraction: float = 0.02) -> float:
+                   shoulder_fraction: float = 0.02, win: int | None = None) -> float:
     """Integrate one peak against the chord through its limits. Returns J/g."""
-    limits = _peak_limits(T, q, i_peak, direction, shoulder_fraction)
+    limits = _peak_limits(T, q, i_peak, direction, shoulder_fraction, win)
     if limits is None:
         return float("nan")
     left, right = limits
@@ -867,7 +982,8 @@ def _rouquerol_problems(x: np.ndarray, v: np.ndarray, f: dict) -> list[str]:
 def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
                          bet_range: tuple[float, float] = (0.05, 0.30),
                          auto_range: bool = False,
-                         pore_volume_at: float = 0.99, branch: str = "auto") -> AnalysisResult:
+                         pore_volume_at: float = 0.99, branch: str = "auto",
+                         adsorptive: str = "N2 (77 K)") -> AnalysisResult:
     """Multipoint BET surface area, C constant, Gurvich pore volume and 4V/S pore size.
 
     `branch` says which branch the points are: "auto" works out adsorption-then-desorption
@@ -880,6 +996,9 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     Rouquerol consistency criteria; with `auto_range` the longest run of points inside
     `bet_range` that satisfies them is chosen. A negative C is refused outright.
     """
+    if adsorptive not in ADSORPTIVES:
+        raise ValueError(f"sorption: adsorptive must be one of {', '.join(ADSORPTIVES)}, not {adsorptive!r}")
+    sigma_m2, liquid_factor = ADSORPTIVES[adsorptive]
     x_raw = np.asarray(p_p0, float).ravel()
     v_raw = np.asarray(volume_stp, float).ravel()
     branch_note = ""
@@ -939,18 +1058,21 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     sel, f = chosen
     problems = _rouquerol_problems(x[sel], v[sel], f)
     v_m, c_const = f["v_m"], f["C"]
-    surface = v_m * AVOGADRO * N2_CROSS_SECTION / MOLAR_VOLUME_STP        # m^2/g
+    surface = v_m * AVOGADRO * sigma_m2 / MOLAR_VOLUME_STP        # m^2/g
     var_sum = f["se_slope"] ** 2 + f["se_intercept"] ** 2 + 2.0 * f["cov_si"]
     se_vm = v_m ** 2 * math.sqrt(max(var_sum, 0.0))
-    se_surface = se_vm * AVOGADRO * N2_CROSS_SECTION / MOLAR_VOLUME_STP
+    se_surface = se_vm * AVOGADRO * sigma_m2 / MOLAR_VOLUME_STP
     x_lo, x_hi = float(x[sel].min()), float(x[sel].max())
 
     pv_note = f"Gurvich rule at p/p₀ = {pore_volume_at:g}"
-    if x.max() < pore_volume_at - 0.005:
+    if liquid_factor is None:
+        v_pore = float("nan")
+        pv_note = f"no Gurvich liquid volume for {adsorptive} (below its triple point)"
+    elif x.max() < pore_volume_at - 0.005:
         v_pore = float("nan")
         pv_note = f"isotherm ends at p/p₀ = {x.max():.3f}, below the Gurvich point {pore_volume_at:g}"
     else:
-        v_pore = float(np.interp(pore_volume_at, x, v) * N2_LIQUID_FACTOR)
+        v_pore = float(np.interp(pore_volume_at, x, v) * liquid_factor)
     d_pore = 4.0 * v_pore * 1e-6 / surface * 1e9 if surface > 0 and math.isfinite(v_pore) else float("nan")
     d_note = "4V/S, cylindrical pores"
     if math.isfinite(d_pore) and d_pore > 50:
@@ -964,7 +1086,8 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     if branch_note:
         fit_note += f"; {branch_note}"
     metrics = [
-        Metric("BET surface area", float(surface), "m^2/g", fit_note + f"; ± {se_surface:.3g} (1 SE, fit only)",
+        Metric("BET surface area", float(surface), "m^2/g",
+               fit_note + f"; {adsorptive}, σ = {sigma_m2 * 1e18:.3f} nm²; ± {se_surface:.3g} (1 SE, fit only)",
                se=se_surface),
         Metric("Monolayer volume Vm", float(v_m), "cm^3/g", "STP", se=se_vm),
         Metric("BET C constant", float(c_const), "-", "a C below ~2 or above ~1000 suggests the wrong range"),
@@ -979,7 +1102,8 @@ def analyze_sorption_bet(p_p0: Sequence[float], volume_stp: Sequence[float], *,
     }
     return AnalysisResult("sorption", metrics, curves,
                           {"slope": f["slope"], "intercept": f["intercept"], "range": (x_lo, x_hi),
-                           "criteria_problems": problems, "branch": branch, "branch_note": branch_note})
+                           "criteria_problems": problems, "branch": branch, "branch_note": branch_note,
+                           "adsorptive": adsorptive, "cross_section_nm2": sigma_m2 * 1e18})
 
 
 # ---------------------------------------------------------------------------
@@ -1051,7 +1175,8 @@ def find_moduli_crossover(x: Sequence[float], g_storage: Sequence[float],
     lver = lver_limit(xa, gp, tolerance=0.1)
 
     metrics = [
-        Metric("Flow point (G′ = G″)", crossover, x_unit, f"{x_label} at the crossover"),
+        Metric("Flow point (G′ = G″)", crossover, x_unit,
+               "gel time: time at which G′ overtakes G″" if x_label == "Time" else f"{x_label} at the crossover"),
         Metric("Modulus at crossover", g_at_cross, "Pa"),
         Metric("Plateau G′", plateau, "Pa", "median of the first 20 % of points"),
         Metric("End of linear viscoelastic region", lver["limit"], x_unit,
@@ -1073,8 +1198,12 @@ def analyze_thermal_point(k_mw_mk: float, density_g_cm3: float, cp_j_kgk: float,
     k_si = float(k_mw_mk) * 1e-3
     rho_si = float(density_g_cm3) * 1000.0
     cp = float(cp_j_kgk)
+    if not all(math.isfinite(v) for v in (k_si, rho_si, cp)):
+        raise ValueError("thermal: k, density and cp must be finite numbers")
     if min(k_si, rho_si, cp) <= 0:
         raise ValueError("thermal: k, density and cp must be positive")
+    if thickness_mm is not None and not (math.isfinite(float(thickness_mm)) and float(thickness_mm) >= 0):
+        raise ValueError("thermal: thickness must be a finite, non-negative number")
     alpha = k_si / (rho_si * cp)
     effusivity = math.sqrt(k_si * rho_si * cp)
     metrics = [

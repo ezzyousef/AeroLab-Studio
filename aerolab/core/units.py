@@ -71,7 +71,9 @@ DIMENSIONS: dict[str, dict[str, _U]] = {
     "linear_density": {"tex": _U(1.0), "dtex": _U(0.1), "den": _U(1.0 / 9.0), "g/km": _U(1.0),
                        "mg/m": _U(1.0)},
     "specific_strength": {"MPa·cm^3/g": _U(1.0), "kN·m/kg": _U(1.0), "N·m/kg": _U(1e-3),
-                          "cN/tex": _U(10.0), "N/tex": _U(1000.0)},
+                          "cN/tex": _U(10.0), "N/tex": _U(1000.0), "cN/dtex": _U(100.0),
+                          # 1 gf/den = 9.80665e-3 N per (1/9) g/km = 88.25985 kN·m/kg
+                          "gf/den": _U(88.25985)},
     "bending_rigidity": {"N·m^2": _U(1.0), "mN·mm^2": _U(1e-9), "N·mm^2": _U(1e-6)},
     "diffusion_coefficient": {"m^2/s": _U(1.0), "cm^2/s": _U(1e-4), "mm^2/s": _U(1e-6),
                               "µm^2/s": _U(1e-12)},

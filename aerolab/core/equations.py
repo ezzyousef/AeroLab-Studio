@@ -536,6 +536,42 @@ _add(Equation(
 ))
 
 _add(Equation(
+    id="tenacity_from_load",
+    name="Tenacity of a yarn or fibre from its breaking load",
+    category="Mechanical",
+    latex=r"\text{tenacity}=\frac{F}{\text{linear density}}",
+    inputs=(
+        _V("F", "Breaking (or maximum) load", "N", "force", 12.4, 0),
+        _V("Tt", "Linear density", "dtex", "linear_density", 620.0, 1e-12,
+           help="1 dtex = 0.1 g per 1000 m. For a multifilament yarn use the yarn's own linear density."),
+    ),
+    output=_V("tenacity", "Tenacity", "cN/dtex", "specific_strength",
+              help="1 cN/dtex = 100 MPa·cm³/g; MPa = tenacity × density (g/cm³)"),
+    fn=lambda F, Tt: (np.asarray(F, float) * 100.0) / np.asarray(Tt, float),
+    reference="Textile definition (ISO 2062): force per unit linear density",
+    notes="A load–strain slope divided by the same linear density gives the modulus in cN/dtex.",
+    tags=("textile", "yarn", "tenacity", "mechanical"),
+))
+
+_add(Equation(
+    id="stress_from_tenacity",
+    name="Tensile stress from tenacity and density",
+    category="Mechanical",
+    latex=r"\sigma=\text{tenacity}\times\rho",
+    inputs=(
+        _V("tenacity", "Tenacity", "cN/dtex", "specific_strength", 2.0, 0),
+        _V("rho", "Density of the fibre (bulk, including pores)", "g/cm^3", "density", 0.226, 1e-9,
+           help="Use the apparent density of the porous fibre to get the stress on its full cross-section."),
+    ),
+    output=_V("sigma", "Tensile stress", "MPa", "stress"),
+    fn=lambda tenacity, rho: np.asarray(tenacity, float) * 100.0 * np.asarray(rho, float),
+    reference="σ = (F/Tt)·ρ, since Tt = A·ρ",
+    notes="For a twisted yarn this is the stress on the summed filament area, which is below the "
+          "single-filament strength because of twist and uneven load sharing.",
+    tags=("textile", "yarn", "tenacity", "mechanical"),
+))
+
+_add(Equation(
     id="second_moment_circle",
     name="Second moment of area (circular fibre)",
     category="Mechanical",

@@ -14,6 +14,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from . import curves as C
+from . import fibre_analysis as FA
 from . import materials as MT
 from . import mechanics as MX
 from . import units as U
@@ -352,6 +353,10 @@ MEASUREMENTS: tuple[Measurement, ...] = (
                    minimum=0.0, maximum=0.05),
             Option("min_window", "Minimum modulus window", "int", 8,
                    "Fewest points the automatic modulus search may use.", minimum=4, maximum=200),
+            Option("modulus_range", "Fixed modulus window", "range", None,
+                   "Two strains in %, e.g. “0.05, 0.25” for the ISO 527 chord modulus or “0, 1”. "
+                   "Leave blank for the automatic search. Aerogel fibres rarely have a straight "
+                   "initial region, so E depends on this window: report the window with the value."),
         ),
         plots=(
             Plot("curve", "Tensile stress–strain", "Strain", "%", "Stress", "MPa",
@@ -676,9 +681,13 @@ MEASUREMENTS: tuple[Measurement, ...] = (
                    "auto handles adsorption followed by desorption. A file whose pressure only falls "
                    "must be declared adsorption (listed high-to-low) or desorption.",
                    choices=("auto", "adsorption", "desorption")),
+            Option("adsorptive", "Adsorptive gas", "choice", "N2 (77 K)",
+                   "Sets the molecular cross-section (ISO 9277: N₂ 0.162, Ar 0.142, Kr 0.202 nm²) "
+                   "and the liquid density used for the Gurvich pore volume.",
+                   choices=tuple(C.ADSORPTIVES)),
         ),
         plots=(
-            Plot("isotherm", "N₂ adsorption isotherm", "Relative pressure p/p₀", "-",
+            Plot("isotherm", "Adsorption isotherm", "Relative pressure p/p₀", "-",
                  "Adsorbed volume", "cm³/g",
                  (Series("isotherm", "Isotherm", "scatter+line", "data"),)),
             Plot("bet", "BET plot", "Relative pressure p/p₀", "-",
@@ -722,17 +731,18 @@ MEASUREMENTS: tuple[Measurement, ...] = (
         summary="Plateau storage modulus and the G′ = G″ crossover that marks the flow point.",
         channels=(
             _ch("x", "Oscillation stress", "Pa", "pressure",
-                "shear stress", "strain", "angular frequency", "γ", "ω",
-                alt=("dimensionless", "frequency")),
+                "shear stress", "strain", "angular frequency", "γ", "ω", "step time", "time",
+                alt=("dimensionless", "frequency", "time")),
             _ch("g_storage", "Storage modulus G′", "Pa", "modulus", "G'", "Gp", "elastic modulus"),
             _ch("g_loss", "Loss modulus G″", "Pa", "modulus", "G''", "Gpp", "viscous modulus"),
         ),
         options=(
             Option("x_label", "X-axis name", "choice", "Oscillation stress",
-                   "What was swept.", choices=("Oscillation stress", "Shear strain",
-                                               "Angular frequency")),
+                   "What was swept. “Time” is a time sweep at fixed amplitude: the crossover "
+                   "is then the gel time.", choices=("Oscillation stress", "Shear strain",
+                                                     "Angular frequency", "Time")),
             Option("x_unit", "X-axis unit", "choice", "Pa",
-                   "Unit of the swept variable.", choices=("Pa", "%", "rad/s")),
+                   "Unit of the swept variable.", choices=("Pa", "%", "rad/s", "s")),
         ),
         plots=(
             Plot("sweep", "Amplitude sweep", "Oscillation stress", "Pa", "Modulus", "Pa",
@@ -745,6 +755,99 @@ MEASUREMENTS: tuple[Measurement, ...] = (
         reference="Omranpour et al. (2025), §3.2",
         sample="amplitude_sweep.csv",
         tags=("rheology", "crossover", "flow point", "LVER"),
+    ),
+    Measurement(
+        id="viscosity_curve",
+        name="Viscosity curve (Cross / Carreau–Yasuda)",
+        category="Rheology",
+        summary="Zero-shear viscosity η0, η∞, time constant and shear-thinning index of a dope, "
+                "with the model chosen by AIC and a flag when no Newtonian plateau was measured.",
+        channels=(
+            _ch("shear_rate", "Shear rate", "1/s", "shear_rate", "γ̇", "gamma dot", "rate"),
+            _ch("viscosity", "Viscosity", "Pa·s", "viscosity", "η", "eta", "apparent viscosity",
+                "complex viscosity"),
+        ),
+        options=(
+            Option("model", "Model", "choice", "auto",
+                   "auto compares Cross, Carreau–Yasuda and a power law on log10(η) by AIC.",
+                   choices=("auto", "Cross", "Carreau–Yasuda", "Power law")),
+        ),
+        plots=(
+            Plot("viscosity", "Viscosity curve", "Shear rate", "s⁻¹", "Viscosity", "Pa·s",
+                 (Series("data", "Measured", "scatter", "data"),
+                  Series("fit", "Model fit", "line", "fit")),
+                 xscale="log", yscale="log",
+                 note="η0 is a model value; read the plateau flag before quoting it."),
+        ),
+        analyser=FA.fit_viscosity_curve,
+        reference="Cross (1965) J. Colloid Sci. 20, 417; Yasuda et al. (1981) Rheol. Acta 20, 163",
+        sample="viscosity_synthetic.csv",
+        tags=("rheology", "zero-shear viscosity", "shear thinning", "Cross", "Carreau"),
+    ),
+
+    # ------------------------------------------------------------ fibre structure / thermal comfort
+    Measurement(
+        id="temperature_transient",
+        name="Temperature transient (IR camera)",
+        category="Thermal & chemical",
+        summary="Initial and steady-state temperature, t63/t90/t95/t99 settling times and a "
+                "first-order time constant from a surface temperature recorded over time.",
+        channels=(
+            _ch("time_s", "Time", "s", "time", "t", "elapsed time"),
+            _ch("temperature", "Surface temperature", "°C", "temperature",
+                "temperature", "sample temperature", "T"),
+            _ch("reference", "Reference temperature", "°C", "temperature",
+                "hot plate temperature", "plate temperature", "ambient temperature",
+                required=False, help="Optional: hot plate or ambient; gives ΔT to the reference."),
+        ),
+        options=(
+            Option("steady_fraction", "Steady-state window", "float", 0.05,
+                   "Final fraction of the record averaged as the steady state; flagged if the "
+                   "curve still drifts inside it.", minimum=0.01, maximum=0.5),
+            Option("at_time", "Report temperature at", "float", None,
+                   "Optional time at which to read the temperature.", minimum=0.0, unit="s"),
+        ),
+        plots=(
+            Plot("transient", "Temperature transient", "Time", "s", "Temperature", "°C",
+                 (Series("data", "Surface", "line", "data"),
+                  Series("reference", "Reference", "line", "data"),
+                  Series("exponential fit", "First-order fit", "line", "fit"))),
+        ),
+        analyser=FA.analyze_temperature_transient,
+        reference="First-order (Newtonian) response T = T∞ + (T0 − T∞)·exp(−t/τ)",
+        sample="temperature_transient_synthetic.csv",
+        tags=("transient", "infrared", "IR camera", "heating curve", "cooling curve", "settling time"),
+    ),
+    Measurement(
+        id="azimuthal_orientation",
+        name="Azimuthal orientation (WAXS/SAXS)",
+        category="Structure & porosity",
+        summary="FWHM, degree of orientation Π and Hermans orientation factor from the azimuthal "
+                "intensity profile of one reflection.",
+        channels=(
+            _ch("angle_deg", "Azimuthal angle", "deg", "angle", "azimuth", "φ", "phi", "chi", "angle"),
+            _ch("intensity", "Intensity", "-", "dimensionless", "I", "counts", "intensity (a.u.)"),
+        ),
+        options=(
+            Option("reflection", "Reflection", "choice", "equatorial",
+                   "Equatorial (hk0) reflections are converted to the chain axis with f = −2·f(hk0).",
+                   choices=("equatorial", "meridional")),
+            Option("subtract_baseline", "Subtract baseline", "bool", True,
+                   "Subtract the minimum of the averaged profile before computing FWHM and ⟨cos²φ⟩."),
+            Option("smoothing_deg", "Averaging window", "float", 5.0,
+                   "Points within ±half this angle are averaged before the peak and half-maximum "
+                   "are found (0 = none). Raise it for noisy profiles; the FWHM standard error "
+                   "shows whether the width is reliable.", minimum=0.0, maximum=45.0, unit="deg"),
+        ),
+        plots=(
+            Plot("profile", "Azimuthal profile", "Azimuthal angle", "deg", "Intensity", "a.u.",
+                 (Series("profile", "Profile", "line", "data"),
+                  Series("half maximum", "Half maximum", "scatter+line", "guide"))),
+        ),
+        analyser=FA.analyze_azimuthal_profile,
+        reference="Hermans & Platzek (1939) Kolloid-Z. 88, 68; Π = (180° − FWHM)/180°",
+        sample="azimuthal_synthetic.csv",
+        tags=("WAXS", "SAXS", "orientation", "Hermans", "FWHM", "fibre"),
     ),
 )
 

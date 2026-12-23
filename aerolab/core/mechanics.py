@@ -273,7 +273,16 @@ def _fit_models(t: np.ndarray, y: np.ndarray, kind: str, models: Sequence[str] |
         try:
             p0 = np.clip(np.asarray(guess(t, y), float), [b + 1e-15 for b in bounds[0]],
                          [b if np.isfinite(b) else 1e300 for b in bounds[1]])
-            popt, pcov = optimize.curve_fit(fn, t, y, p0=p0, bounds=bounds, maxfev=40000)
+            # Fit in units where every parameter and the response are of order 1. Creep compliance
+            # (~1e-4 1/MPa) next to 1/eta (~1e-11) and tau (~1e4 s) otherwise makes curve_fit stop on its
+            # default tolerances before the optimum (PBT creep, Zenodo 7284165: RSS 46 % too high).
+            # pcov maps back as diag(s) pcov_q diag(s); the response scale cancels.
+            s = np.where(np.abs(p0) > 0, np.abs(p0), 1.0)
+            ys = float(np.max(np.abs(y))) or 1.0
+            scaled = (lambda tt, *q, f=fn, s=s, ys=ys: f(tt, *(np.asarray(q) * s)) / ys)
+            lo, hi = np.asarray(bounds[0], float) / s, np.asarray(bounds[1], float) / s
+            qopt, qcov = optimize.curve_fit(scaled, t, y / ys, p0=p0 / s, bounds=(lo, hi), maxfev=40000)
+            popt, pcov = qopt * s, qcov * np.outer(s, s)
         except (RuntimeError, ValueError, optimize.OptimizeWarning):
             continue
         pred = fn(t, *popt)

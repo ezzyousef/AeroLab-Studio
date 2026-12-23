@@ -19,8 +19,8 @@ Built from:
 
 | | |
 |---|---|
-| **59 equations** | The relations used in the three papers, with unit conversion on every input. Uncertainty is propagated to first order, with an optional correlation matrix, and can be cross-checked by Monte Carlo. Every equation has an independent oracle test (`docs/EQUATION_REGRESSION_REPORT.md`). |
-| **14 measurements** | Stress–strain, cyclic loading, S–N, strain–life, density scaling, stress relaxation, creep, TGA, DSC, thermal properties, k versus density, BET, Herschel–Bulkley, amplitude sweep. |
+| **61 equations** | The relations used in the three papers, with unit conversion on every input. Uncertainty is propagated to first order, with an optional correlation matrix, and can be cross-checked by Monte Carlo. Every equation has an independent oracle test (`docs/EQUATION_REGRESSION_REPORT.md`). |
+| **17 measurements** | Stress–strain, cyclic loading, S–N, strain–life, density scaling, stress relaxation, creep, TGA, DSC, thermal properties, k versus density, BET, Herschel–Bulkley, amplitude sweep (or time sweep for the gel time), viscosity curve (Cross / Carreau–Yasuda), temperature transient (IR camera), azimuthal orientation (WAXS/SAXS). |
 | **Workspace** | Samples (composition, spinning and drying parameters, densities, geometry, thermal history, replicates), experiments with instrument and calibration records, attached files recorded with SHA-256, and a chain-of-custody log. Portable `.aerolabz` archives. |
 | **Studios** | Mechanics (window sensitivity, cycle energies, fatigue model comparison with bootstrap, viscoelastic models), Materials (TGA steps, DSC events, porosity summary, LVER, QC flags), Explorer (batch statistics, response surface, sensitivity, π groups, DOE suggestions, report, export verification). |
 | **Automatic import** | CSV, TSV, TXT, DAT, Excel (.xlsx), JSON, NumPy archives. Instrument preambles, unit rows, European decimals and multi-sheet workbooks are handled; columns are matched to the measurement by name and converted to the unit the analysis needs. Columns that had to be guessed are flagged. |
@@ -75,7 +75,7 @@ See `docs/REVIEW_LOG.md` for the independent review of this version and what cha
 aerolab/
   core/
     units.py          ~28 dimensions, exact conversion factors
-    equations.py      59 equations, each with inputs, units and a reference
+    equations.py      61 equations, each with inputs, units and a reference
     curves.py         the analysers: fits, peaks, integrals
     measurements.py   what each experiment needs, and what it plots
     validation.py     26 reference cases (printed values, physics checks, discrepancies)

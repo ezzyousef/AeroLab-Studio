@@ -67,7 +67,7 @@ class HomePage(Page):
         for glyph, title, hint, target, label in [
             ("▤", "Import instrument data", "CSV, Excel, tab-separated text — columns are "
              "matched to the measurement automatically.", "data", "Open Data"),
-            ("ƒ", "Work an equation by hand", "59 equations with unit conversion and "
+            ("ƒ", "Work an equation by hand", f"{len(E.REGISTRY)} equations with unit conversion and "
              "uncertainty propagation.", "calculator", "Open Calculator"),
             ("◴", "Analyse a measurement", "Stress–strain, fatigue, TGA, DSC, BET, rheology "
              "— each with its own graphs.", "measure", "Open Measurements"),
